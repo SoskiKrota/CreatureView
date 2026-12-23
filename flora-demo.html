@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>flora demo</title>
+<link rel="icon" href="data:,">
+<style>body{margin:0;overflow:hidden}#info{position:fixed;left:8px;top:8px;color:#fff;font:14px monospace;text-shadow:0 0 3px #000}</style>
+</head>
+<body>
+<div id="info"></div>
+<script type="module">
+// ?view=row — все виды в ряд; ?view=far — общий план; без параметра — вблизи луга
+import * as THREE from 'three';
+import { createFlora, makeMaterial } from './src/flora.js';
+import { SPECIES, makeVariant } from './src/flora-shapes.js';
+
+const view = new URLSearchParams(location.search).get('view') ?? 'near';
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setSize(innerWidth, innerHeight);
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+document.body.append(renderer.domElement);
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x9fc0dd);
+const camera = new THREE.PerspectiveCamera(50, innerWidth / innerHeight, 0.02, 300);
+const sun = new THREE.DirectionalLight(0xffe8c4, 3.2);
+sun.position.set(-4, 5, -3);
+scene.add(sun, new THREE.HemisphereLight(0xbcd6ff, 0x4a3f24, 1.1));
+
+const lake = { x: 9, z: -9, radius: 6, depth: 2 };
+const heightAt = (x, z) => view === 'row' ? 0.8 : 0.8 - 1.8 * (1 - THREE.MathUtils.smoothstep(Math.hypot(x - lake.x, z - lake.z), 3, 8));
+const world = { heightAt, waterLevel: 0, size: 600, lake, sun };
+const ground = new THREE.PlaneGeometry(90, 90, 120, 120).rotateX(-Math.PI / 2);
+const p = ground.attributes.position, col = [];
+for (let i = 0; i < p.count; i++) {
+  const x = p.getX(i), z = p.getZ(i);
+  p.setY(i, heightAt(x, z) - 0.008);
+  const k = 0.5 + 0.25 * Math.sin(x * 1.7 + Math.sin(z * 2.3)) + 0.25 * Math.sin(z * 0.9 - x * 3.1);
+  const c = new THREE.Color(0x3b2f1c).lerp(new THREE.Color(0x44551f), k);
+  col.push(c.r, c.g, c.b);
+}
+ground.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+ground.computeVertexNormals();
+scene.add(new THREE.Mesh(ground, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1 })));
+const water = new THREE.Mesh(new THREE.PlaneGeometry(20, 20).rotateX(-Math.PI / 2), new THREE.MeshStandardMaterial({ color: 0x24414a, roughness: 0.1 }));
+water.position.set(lake.x, 0, lake.z);
+scene.add(water);
+
+let flora = null;
+const focus = new THREE.Vector3();
+if (view === 'row') {
+  const material = makeMaterial({ uTime: { value: 0 }, uFocus: { value: focus }, uSunDir: { value: sun.position.clone().normalize() }, uSunColor: { value: sun.color.clone().multiplyScalar(0.7) } }, 100);
+  SPECIES.forEach((sp, i) => {
+    const mesh = new THREE.Mesh(makeVariant(sp, 0, false), material);
+    // спереди мелкое, сзади крупное
+    const big = i >= 8, col = big ? i - 9 : (i % 4) - 1.5;
+    mesh.position.set(big ? col * 1.3 : col * 0.42, 0.8, big ? -1.1 : i < 4 ? 0.15 : -0.3);
+    scene.add(mesh);
+  });
+  camera.position.set(0, 1.55, 1.25);
+  camera.lookAt(0, 0.95, -0.3);
+} else {
+  flora = createFlora(scene, world, 7);
+  if (view === 'far') { camera.position.set(-6, 5.5, 9); camera.lookAt(4, 0, -5); }
+  else {
+    // вблизи: камера у самой густой куртины возле центра
+    flora.update(0, focus);
+    const points = [];
+    for (const mesh of scene.getObjectByName('flora').children)
+      for (let i = 0; i < mesh.count; i++) {
+        const e = mesh.instanceMatrix.array, x = e[i * 16 + 12], z = e[i * 16 + 14];
+        if (Math.hypot(x, z) < 9 && !mesh.name.includes('twig')) points.push({ x, z, kind: mesh.name.split('-')[1] });
+      }
+    const score = (a) => new Set(points.filter((b) => Math.hypot(a.x - b.x, a.z - b.z) < 0.9).map((b) => b.kind)).size;
+    const best = points.reduce((m, a) => (score(a) > score(m) ? a : m), points[0]);
+    camera.position.set(best.x, 1.35, best.z + 0.95);
+    camera.lookAt(best.x, 0.88, best.z - 0.1);
+  }
+}
+
+const info = document.getElementById('info');
+const timer = new THREE.Timer();
+let frames = 0, since = performance.now();
+renderer.setAnimationLoop((t) => {
+  timer.update(t);
+  flora?.update(timer.getDelta(), focus);
+  renderer.render(scene, camera);
+  if (++frames && performance.now() - since > 1000) {
+    info.textContent = `${Math.round(frames * 1000 / (performance.now() - since))} fps, ${renderer.info.render.triangles} tris, ${renderer.info.render.calls} calls`;
+    frames = 0; since = performance.now();
+  }
+});
+window.demo = { THREE, scene, camera, renderer, flora, focus };
+</script>
+</body>
+</html>
